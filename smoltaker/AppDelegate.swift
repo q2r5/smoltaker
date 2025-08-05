@@ -78,10 +78,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         UserDefaults.standard.addObserver(self, forKeyPath: "wallpaperScreen", options: .new, context: nil)
         UserDefaults.standard.addObserver(self, forKeyPath: "apiKey", options: .new, context: nil)
 
-//        NSWorkspace.shared.notificationCenter.addObserver(self,
-//                                                          selector: #selector(wakeFromSleep),
-//                                                          name: NSWorkspace.didWakeNotification,
-//                                                          object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self,
+                                                          selector: #selector(wakeFromSleep),
+                                                          name: NSWorkspace.didWakeNotification,
+                                                          object: nil)
 
         NSWorkspace.shared.notificationCenter.addObserver(self,
                                                           selector: #selector(willSwitchScenes),
@@ -132,6 +132,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
             try? channel?.unsubscribe()
             subscribeToChannel(for: linkID)
         } else if keyPath == "wallpaperScale" || keyPath == "wallpaperScreen" {
+            screens[0].currentScale = Wallpaper.Scale(rawValue: wallpaperScale ?? "auto") ?? .auto
             try? setWallpaper(to: currentWallpaper, for: linkID, force: true)
         } else if keyPath == "apiKey" {
             registerNotifications()
@@ -241,6 +242,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
 
         let fullPath = wallpaperPath.appending(path: wallpaperFileName)
 
+        guard currentWallpaper != wallpaperFileName ||
+                (try? Wallpaper.get().contains(fullPath)) ?? false else {
+            return
+        }
+
         do {
             // If the file already exists, there's no need to redownload it
             if !FileManager.default.fileExists(atPath: fullPath.path()) {
@@ -250,7 +256,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
                 }
             }
 
-            vlcInstance?.terminate()
+            if let vlcInstance {
+                vlcInstance.terminate()
+                self.vlcInstance = nil
+            }
 
             let utis = UTType.types(tag: fullPath.pathExtension, tagClass: .filenameExtension, conformingTo: nil)
 
@@ -382,23 +391,23 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         window.makeKeyAndOrderFront(nil)
     }
 
-//    @objc
-//    func wakeFromSleep() {
-//        guard let client,
-//              client.isConnected,
-//              let channel else {
-//            if screens.isEmpty {
-//                subscribeToChannel(for: linkID)
-//            } else {
-//                for screen in screens {
-//                    subscribeToChannel(for: screen.linkID)
-//                }
-//            }
-//            return
-//        }
-//
-//        try? channel.sendMessage(actionName: "check")
-//    }
+    @objc
+    func wakeFromSleep() {
+        guard let client,
+              client.isConnected,
+              let channel else {
+            if screens.isEmpty {
+                subscribeToChannel(for: linkID)
+            } else {
+                for screen in screens {
+                    subscribeToChannel(for: screen.linkID)
+                }
+            }
+            return
+        }
+
+        try? channel.sendMessage(actionName: "check")
+    }
 
     @objc
     func willSwitchScenes() {
