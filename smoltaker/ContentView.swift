@@ -5,6 +5,7 @@ import DebouncedOnChange
 struct ContentView: View {
     @AppStorage("linkID") private var linkID = "0"
     @State var editingLinkID = "0"
+    @AppStorage("apiDomain") private var domain = "walltaker.joi.how"
     @AppStorage("apiKey") private var apiKey = ""
     @AppStorage("wallpaperScale") private var wallpaperScale: Wallpaper.Scale = .auto
     @AppStorage("wallpaperScreen") private var wallpaperScreen = "all"
@@ -14,10 +15,13 @@ struct ContentView: View {
     var body: some View {
         Form {
             Section(header: Text("Settings")) {
+                TextField("Domain", text: $domain)
+                    .lineLimit(1)
+                    .disableAutocorrection(true)
                 TextField("Link ID", text: $editingLinkID)
                     .lineLimit(1)
                     .disableAutocorrection(true)
-                    .onChange(of: editingLinkID, debounceTime: .seconds(1)) { newValue in
+                    .onChange(of: editingLinkID, debounceTime: .seconds(1)) { _, newValue in
                         if linkID != newValue {
                             linkID = newValue
                         }

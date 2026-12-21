@@ -44,6 +44,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     var apiKey: String? {
         UserDefaults.standard.string(forKey: "apiKey")
     }
+    var apiDomain: String {
+        UserDefaults.standard.string(forKey: "apiDomain") ?? "walltaker.com"
+    }
     var muted: Bool? {
         UserDefaults.standard.bool(forKey: "muted")
     }
@@ -57,13 +60,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
 
         UNUserNotificationCenter.current().delegate = self
 
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .provisional]) { allow, error in
-            if let error {
-                self.wsLogger.error("\(error.localizedDescription)")
-            } else {
-                self.canNotify = allow
-                self.registerNotifications()
-            }
+        Task {
+            await registerNotifications()
         }
 
         if screens.isEmpty {
@@ -77,6 +75,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         UserDefaults.standard.addObserver(self, forKeyPath: "wallpaperScale", options: .new, context: nil)
         UserDefaults.standard.addObserver(self, forKeyPath: "wallpaperScreen", options: .new, context: nil)
         UserDefaults.standard.addObserver(self, forKeyPath: "apiKey", options: .new, context: nil)
+        UserDefaults.standard.addObserver(self, forKeyPath: "apiDomain", options: .new, context: nil)
 
         NSWorkspace.shared.notificationCenter.addObserver(self,
                                                           selector: #selector(wakeFromSleep),
@@ -135,7 +134,32 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
             screens[0].currentScale = Wallpaper.Scale(rawValue: wallpaperScale ?? "auto") ?? .auto
             try? setWallpaper(to: currentWallpaper, for: linkID, force: true)
         } else if keyPath == "apiKey" {
-            registerNotifications()
+            client?.disconnect()
+            client = nil
+
+            initClient()
+            if screens.isEmpty {
+                subscribeToChannel(for: linkID)
+            } else {
+                for screen in screens {
+                    subscribeToChannel(for: screen.linkID)
+                }
+            }
+            Task {
+                await registerNotifications()
+            }
+        } else if keyPath == "apiDomain" {
+            client?.disconnect()
+            client = nil
+
+            initClient()
+            if screens.isEmpty {
+                subscribeToChannel(for: linkID)
+            } else {
+                for screen in screens {
+                    subscribeToChannel(for: screen.linkID)
+                }
+            }
         } else {
             super.observeValue(forKeyPath: keyPath, of: object, change: change, context: context)
         }
@@ -182,7 +206,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         }
 
         let clientOptions = ACClientOptions(debug: true, reconnect: true)
-        client = ACClient(stringURL: "wss://walltaker.joi.how/cable", options: clientOptions)
+        client = ACClient(stringURL: "wss://\(apiDomain)/cable", options: clientOptions)
+        if let apiKey {
+            client?.headers = ["X-API-Key": apiKey]
+        }
     }
 
     func subscribeToChannel(for linkID: Int) {
@@ -268,14 +295,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
                 utis.contains(UTType.bmp) {
                 try setWallpaper(to: wallpaperFileName, for: linkID)
             } else {
-                playVideoWallpaper(fileName: fullPath.path(), isGif: utis.contains(UTType.gif))
+                Task {
+                    await playVideoWallpaper(fileName: fullPath.path(), isGif: utis.contains(UTType.gif))
+                }
             }
 
             if canNotify,
                originalWallpaper != wallpaperFileName {
                 let notifContent = UNMutableNotificationContent()
                 notifContent.title = "Wallpaper Set"
-                notifContent.body = "Set by: \(message["set_by"] ?? "anon")"
+                notifContent.body = "Set by: \(message["set_by"] as? String ?? "anon")"
                 notifContent.categoryIdentifier = "WALLPAPER_CHANGED"
                 UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "online.smolcat.walltaker.set",
                                                                              content: notifContent,
@@ -330,7 +359,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         currentWallpaper = fileName
     }
 
-    func playVideoWallpaper(fileName: String, isGif: Bool = false) {
+    func playVideoWallpaper(fileName: String, isGif: Bool = false) async {
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "org.videolan.vlc") else { return }
 
         let configuration = NSWorkspace.OpenConfiguration()
@@ -358,18 +387,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
             arguments.append("--demux avcodec")
         }
         configuration.arguments = arguments
-        NSWorkspace.shared.openApplication(at: url, configuration: configuration) { app, err in
-            if let err {
-                self.wsLogger.error("\(err)")
-                return
-            }
 
-            if let app {
-                self.vlcInstance = app
-            }
+        do {
+            self.vlcInstance = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+
+            screens[0].currentWallpaper = fileName
+            currentWallpaper = fileName
+        } catch {
+            self.wsLogger.error("\(error)")
         }
-        screens[0].currentWallpaper = fileName
-        currentWallpaper = fileName
     }
 
     // MARK: - Selectors
@@ -386,6 +412,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         window.contentViewController?.preferredContentSize = NSSize(width: 300, height: 400)
         window.title = "Settings"
         window.center()
+        window.level = .floating
         windowController.window = window
         windowController.showWindow(nil)
         window.makeKeyAndOrderFront(nil)
@@ -444,7 +471,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     }
 
     func postResponse(response: ResponseType) {
-        guard let url = URL(string: "https://walltaker.joi.how/api/links/\(linkID)/response.json"),
+        guard let url = URL(string: "https://\(apiDomain)/api/links/\(linkID)/response.json"),
               let apiKey else { return }
 
         let postArray: [String:String] = ["api_key": apiKey,
@@ -464,28 +491,39 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
 
     // MARK: - Notifications
 
-    func registerNotifications() {
-        guard let apiKey,
-              !apiKey.isEmpty else { return }
+    func registerNotifications() async {
+        do {
+            let didAuthorize = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .provisional])
+            self.canNotify = didAuthorize
 
-        let hornyAction = UNNotificationAction(identifier: ResponseType.horny.actionIdentifier,
-                                               title: "Love it")
-        let disgustAction = UNNotificationAction(identifier: ResponseType.disgust.actionIdentifier,
-                                                 title: "Hate it",
-                                                 options: [.destructive])
-        let cameAction = UNNotificationAction(identifier: ResponseType.came.actionIdentifier,
-                                              title: "Came")
-        let thanksAction = UNNotificationAction(identifier: ResponseType.ok.actionIdentifier,
-                                                title: "Thanks")
+            guard let apiKey,
+                  !apiKey.isEmpty else {
+                self.canNotify = false
+                return
+            }
 
-        let wallpaperChangedCategory =
-              UNNotificationCategory(identifier: "WALLPAPER_CHANGED",
-              actions: [hornyAction, disgustAction, cameAction, thanksAction],
-              intentIdentifiers: [],
-              hiddenPreviewsBodyPlaceholder: "",
-              options: .customDismissAction)
+            let hornyAction = UNNotificationAction(identifier: ResponseType.horny.actionIdentifier,
+                                                   title: "Love it")
+            let disgustAction = UNNotificationAction(identifier: ResponseType.disgust.actionIdentifier,
+                                                     title: "Hate it",
+                                                     options: [.destructive])
+            let cameAction = UNNotificationAction(identifier: ResponseType.came.actionIdentifier,
+                                                  title: "Came")
+            let thanksAction = UNNotificationAction(identifier: ResponseType.ok.actionIdentifier,
+                                                    title: "Thanks")
 
-        UNUserNotificationCenter.current().setNotificationCategories([wallpaperChangedCategory])
+            let wallpaperChangedCategory =
+                  UNNotificationCategory(identifier: "WALLPAPER_CHANGED",
+                  actions: [hornyAction, disgustAction, cameAction, thanksAction],
+                  intentIdentifiers: [],
+                  hiddenPreviewsBodyPlaceholder: "",
+                  options: .customDismissAction)
+
+            UNUserNotificationCenter.current().setNotificationCategories([wallpaperChangedCategory])
+
+        } catch {
+            self.wsLogger.error("\(error.localizedDescription)")
+        }
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter,
